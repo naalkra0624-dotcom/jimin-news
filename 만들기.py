@@ -19,6 +19,7 @@ from urllib.parse import quote
 HERE   = os.path.dirname(os.path.abspath(__file__))
 후보파일 = os.path.join(HERE, "후보.json")
 승인파일 = os.path.join(HERE, "승인.txt")
+기록파일 = os.path.join(HERE, "자동기록.json")   # 자동승인.py 가 남긴 판단
 문서함   = os.path.join(HERE, "docs")
 
 # ── 사이트 정보 — 여기만 고치면 됩니다 ────────────────────────
@@ -325,11 +326,19 @@ def 승인읽기():
     return 고른것
 
 
+def 자동기록읽기():
+    """{아이디: {판정, 이유, 날짜}}. 자동 승인을 안 쓰면 빈 사전."""
+    if not os.path.isfile(기록파일):
+        return {}
+    with open(기록파일, encoding="utf-8") as f:
+        return json.load(f)
+
+
 def 검색링크(제목, 매체):
     return "https://www.google.com/search?q=" + quote(f'"{제목}" {매체}')
 
 
-def 카드(무리, 고르기=False, 체크=False, 새것=False):
+def 카드(무리, 고르기=False, 체크=False, 새것=False, 표시=""):
     """무리는 같은 사건을 다룬 기사 목록. 첫 기사가 대표입니다."""
     if isinstance(무리, dict):
         무리 = [무리]
@@ -347,6 +356,8 @@ def 카드(무리, 고르기=False, 체크=False, 새것=False):
                 + '</span>') + 배지
     if 새것:
         배지 = '<span class="tag tn">새로 들어옴</span>' + 배지
+    if 표시:
+        배지 = f'<span class="tag tn">{e(표시)}</span>' + 배지
 
     # 같은 사건을 받아쓴 다른 매체들 —— 접어서 보여줍니다.
     # 국내 0건인데 해외 여러 곳이 다뤘다는 사실 자체가 근거가 됩니다.
@@ -528,13 +539,21 @@ def 검수만들기(무리들, 승인목록, 자료):
     새로 = sorted([m for m in 무리들 if not 골랐나(m) and 새무리(m)], key=순서)
     지난 = sorted([m for m in 무리들 if not 골랐나(m) and not 새무리(m)],
                 key=lambda m: max((a.get("수집일") or "") for a in m), reverse=True)
-    실린 = [m for m in 무리들 if 골랐나(m)]
+    기록 = 자동기록읽기()
+
+    def 판단(무리, 판정):
+        """이 무리에 남은 자동 판단의 이유. 없으면 빈 글자."""
+        return next((기록[a["id"]]["이유"] for a in 무리
+                     if 기록.get(a["id"], {}).get("판정") == 판정), "")
+
+    자동 = [m for m in 무리들 if 골랐나(m) and 새무리(m) and 판단(m, "올림")]
+    실린 = [m for m in 무리들 if 골랐나(m) and m not in 자동]
     새것 = 새로 + 지난
 
     편집주소 = f"https://github.com/{저장소}/edit/main/승인.txt" if 저장소 else ""
 
     글 = [머리("검수 — " + 사이트이름,
-              "체크한 기사만 사이트에 올라갑니다", 검수CSS)]
+              "확실한 기사는 자동으로 올라가고, 나머지는 직접 고릅니다", 검수CSS)]
 
     안내 = [
         "올릴 기사를 체크합니다. (체크를 풀면 사이트에서 내려갑니다)",
@@ -554,7 +573,7 @@ def 검수만들기(무리들, 승인목록, 자료):
         글.append(f"""<div class="bar">
           <div class="stat"><b>{len(새로)}</b><span>새로 들어옴</span></div>
           <div class="stat"><b>{len(지난)}</b><span>지난 후보</span></div>
-          <div class="stat"><b>{len(실린)}</b><span>사이트에 실림</span></div>
+          <div class="stat"><b>{len(실린) + len(자동)}</b><span>사이트에 실림</span></div>
           <div class="stat"><b>{e(str(수집.get("날짜","—"))[5:])}</b><span>마지막 수집</span></div>
         </div>""")
     if 수집.get("문제"):
@@ -567,11 +586,18 @@ def 검수만들기(무리들, 승인목록, 자료):
         글.append('<div class="none">후보가 없습니다. 아직 수집이 안 돌았거나 '
                   '조건에 맞는 기사가 없었습니다.</div>')
 
+    # ── ⓪ 이번에 자동으로 올린 것 —— 아니다 싶으면 체크만 풀면 됩니다 ──
+    if 자동:
+        글.append(f'<h2>🤖 이번에 자동으로 올린 것 {len(자동)}건'
+                  f'<span class="when"> · 빼려면 체크를 풀고 승인 목록을 다시 붙여넣으세요</span></h2>')
+        for 무리 in 자동:
+            글.append(카드(무리, 고르기=True, 체크=True, 표시="자동 승인"))
+
     # ── ① 이번에 새로 들어온 것 —— 여기만 보시면 됩니다 ──────────
     if 기사들:
         글.append(f'<h2>🆕 이번에 새로 들어온 것 {len(새로)}건'
                   f'<span class="when"> · {e(최신일)} 수집</span></h2>')
-    if 기사들 and not 새로:
+    if 기사들 and not 새로 and not 자동:
         훑음 = 수집.get("훑은기사", "?")
         글.append(f"""<div class="none" style="text-align:left">
         <b>이번 수집에서는 새로 들어온 기사가 없습니다.</b><br><br>
@@ -581,7 +607,9 @@ def 검수만들기(무리들, 승인목록, 자료):
         계속 0건이면 <b>jimin.py</b> 의 <b>국내보도_허용</b> 을 3에서 5로 올리거나,
         <b>정밀검사_최대</b> 를 60에서 100으로 올려 보세요.</div>""")
     for 무리 in 새로:
-        글.append(카드(무리, 고르기=True, 체크=False, 새것=True))
+        이유 = 판단(무리, "보류")
+        글.append(카드(무리, 고르기=True, 체크=False, 새것=True,
+                      표시=f"확인 필요 · {이유}" if 이유 else ""))
 
     # ── ② 지난 후보 —— 접어 둡니다. 매번 다시 볼 필요 없습니다 ───
     if 지난:
